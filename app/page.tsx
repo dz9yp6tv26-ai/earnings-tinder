@@ -4,8 +4,8 @@ import React, { useState, useEffect, useCallback, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { createClient } from "@supabase/supabase-js";
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
+const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
 const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
 interface Scenario {
@@ -155,20 +155,37 @@ const SCENARIOS: Scenario[] = [
   },
 ];
 
+interface VoteRecord {
+  id: string;
+  round_id: number;
+  choice: "BUY" | "PASS";
+  voter_id: string | null;
+}
+
 // ==========================================
 // 1. 발표자(Host) 전용 4개 라운드 동시 실시간 집계판
 // ==========================================
 function HostDashboard() {
-  const [votes, setVotes] = useState<{ round_id: number; choice: "BUY" | "PASS" }[]>([]);
+  const [votes, setVotes] = useState<VoteRecord[]>([]);
   const [revealedMap, setRevealedMap] = useState<Record<number, boolean>>({});
   const [isResetting, setIsResetting] = useState(false);
+  const [dbError, setDbError] = useState<string | null>(null);
 
   const fetchVotes = useCallback(async () => {
+    if (!supabaseUrl || !supabaseAnonKey) {
+      setDbError("환경변수(NEXT_PUBLIC_SUPABASE_URL / ANON_KEY)가 설정되지 않았습니다.");
+      return;
+    }
+
     const { data, error } = await supabase
       .from("earnings_votes")
-      .select("round_id, choice");
-    if (!error && data) {
-      setVotes(data as { round_id: number; choice: "BUY" | "PASS" }[]);
+      .select("id, round_id, choice, voter_id");
+
+    if (error) {
+      setDbError(`DB 조회 오류: ${error.message}`);
+    } else if (data) {
+      setDbError(null);
+      setVotes(data as VoteRecord[]);
     }
   }, []);
 
@@ -186,17 +203,26 @@ function HostDashboard() {
       )
       .subscribe();
 
+    const intervalId = setInterval(() => {
+      fetchVotes();
+    }, 1500);
+
     return () => {
       supabase.removeChannel(channel);
+      clearInterval(intervalId);
     };
   }, [fetchVotes]);
 
   const handleResetVotes = async () => {
     if (!confirm("모든 청중의 투표 데이터를 초기화할까요?")) return;
     setIsResetting(true);
-    await supabase.from("earnings_votes").delete().neq("round_id", 0);
-    setVotes([]);
-    setRevealedMap({});
+    const { error } = await supabase.from("earnings_votes").delete().neq("round_id", 0);
+    if (error) {
+      alert(`초기화 실패: ${error.message}`);
+    } else {
+      setVotes([]);
+      setRevealedMap({});
+    }
     setIsResetting(false);
   };
 
@@ -217,8 +243,19 @@ function HostDashboard() {
     }
   };
 
+  // 사람당 1표(고유 참여자 수) 계산: voter_id 중복 제거
+  const uniqueParticipants = new Set(
+    votes.map((v) => v.voter_id || v.id)
+  ).size;
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-6 flex flex-col items-center">
+      {dbError && (
+        <div className="w-full max-w-7xl mb-4 bg-rose-950 border border-rose-500 text-rose-200 px-5 py-3 rounded-2xl text-sm font-bold">
+          ⚠️ {dbError}
+        </div>
+      )}
+
       {/* 발표자 상단 컨트롤 바 */}
       <header className="w-full max-w-7xl bg-slate-900 border border-indigo-500/40 rounded-2xl px-6 py-4 mb-6 flex flex-col lg:flex-row items-center justify-between gap-4 shadow-xl">
         <div>
@@ -235,8 +272,8 @@ function HostDashboard() {
 
         <div className="flex flex-wrap items-center gap-3">
           <div className="bg-slate-950 border border-slate-800 px-4 py-2 rounded-xl text-right">
-            <p className="text-[11px] text-slate-400">누적 총 투표 수</p>
-            <p className="text-base font-black text-indigo-400">{votes.length}표 집계됨</p>
+            <p className="text-[11px] text-slate-400">총 참여 인원 (1인 1표)</p>
+            <p className="text-base font-black text-indigo-400">{uniqueParticipants}명 참여함</p>
           </div>
 
           <button
@@ -264,7 +301,6 @@ function HostDashboard() {
           const passCount = roundVotes.filter((v) => v.choice === "PASS").length;
           const totalCount = buyCount + passCount;
 
-          // 실제 투표수 비율 그대로 반영
           const buyPct = totalCount === 0 ? 0 : Math.round((buyCount / totalCount) * 100);
           const passPct = totalCount === 0 ? 0 : 100 - buyPct;
           const isRevealed = !!revealedMap[scenario.id];
@@ -275,7 +311,6 @@ function HostDashboard() {
               className="bg-slate-900 border border-slate-800 rounded-3xl p-5 md:p-6 shadow-xl flex flex-col justify-between"
             >
               <div>
-                {/* 상단 라운드 & 업종 배지 */}
                 <div className="flex items-center justify-between gap-2 mb-3">
                   <span className="px-3 py-1 rounded-full text-xs font-black bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
                     ROUND {scenario.id}
@@ -291,7 +326,6 @@ function HostDashboard() {
                   </span>
                 </div>
 
-                {/* 기업명 & 아이콘 */}
                 <div className="flex items-center gap-3 mb-4">
                   <div className="w-12 h-12 rounded-2xl bg-slate-800 flex items-center justify-center text-2xl border border-slate-700 shrink-0">
                     {scenario.emoji}
@@ -304,7 +338,6 @@ function HostDashboard() {
                   </div>
                 </div>
 
-                {/* 3대 수치 요약 배지 (ΔNI / ΔOCI / ΔCI) */}
                 <div className="grid grid-cols-3 gap-2 mb-5">
                   <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5">
                     <p className="text-[11px] text-slate-400 font-semibold">① 당기순이익</p>
@@ -342,23 +375,21 @@ function HostDashboard() {
                   </div>
                 </div>
 
-                {/* 실시간 비율 막대 그래프 */}
                 <div className="mb-4">
                   <div className="flex items-center justify-between text-xs font-extrabold mb-1.5">
                     <span className="text-emerald-400">
                       🚀 매수 (BUY): {buyCount}명 ({buyPct}%)
                     </span>
-                    <span className="text-slate-400">총 {totalCount}표</span>
+                    <span className="text-slate-400">총 {totalCount}명</span>
                     <span className="text-rose-400">
                       ❌ 패스 (PASS): {passCount}명 ({passPct}%)
                     </span>
                   </div>
 
-                  {/* 비율에 정확히 비례하여 너비가 변하는 듀얼 프로그레스 바 */}
                   <div className="w-full h-11 bg-slate-950 rounded-xl overflow-hidden flex border border-slate-800 p-1">
                     {totalCount === 0 ? (
                       <div className="w-full h-full flex items-center justify-center text-xs text-slate-500 font-semibold">
-                        청중 투표 대기 중... (0표)
+                        청중 투표 대기 중... (0명)
                       </div>
                     ) : (
                       <>
@@ -390,7 +421,6 @@ function HostDashboard() {
                 </div>
               </div>
 
-              {/* 하단 정답 토글 버튼 또는 공개된 정답 해설 */}
               <div className="mt-2">
                 <button
                   onClick={() => toggleReveal(scenario.id)}
@@ -449,6 +479,20 @@ function AudienceGame() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [userChoices, setUserChoices] = useState<("BUY" | "PASS")[]>([]);
   const [isFinished, setIsFinished] = useState(false);
+  const [voterId, setVoterId] = useState<string>("");
+
+  // 참여자별 고유 ID 발급 (브라우저 localStorage에 저장하여 1인 1표 식별)
+  useEffect(() => {
+    let storedId = localStorage.getItem("earnings_tinder_voter_id");
+    if (!storedId) {
+      storedId =
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `voter_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+      localStorage.setItem("earnings_tinder_voter_id", storedId);
+    }
+    setVoterId(storedId);
+  }, []);
 
   const currentScenario = SCENARIOS[currentIdx];
 
@@ -456,10 +500,21 @@ function AudienceGame() {
     if (isSubmitting) return;
     setIsSubmitting(true);
 
-    await supabase.from("earnings_votes").insert({
-      round_id: currentScenario.id,
-      choice,
-    });
+    // 같은 사람(voter_id)이 같은 라운드에 재투표 시 중복 추가 대신 덮어쓰기(upsert)
+    const { error } = await supabase.from("earnings_votes").upsert(
+      {
+        voter_id: voterId,
+        round_id: currentScenario.id,
+        choice,
+      },
+      { onConflict: "voter_id,round_id" }
+    );
+
+    if (error) {
+      alert(`투표 전송 오류: ${error.message}`);
+      setIsSubmitting(false);
+      return;
+    }
 
     const updatedChoices = [...userChoices, choice];
     setUserChoices(updatedChoices);
