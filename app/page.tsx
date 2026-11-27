@@ -163,13 +163,23 @@ interface VoteRecord {
 }
 
 // ==========================================
-// 1. 발표자(Host) 전용 4개 라운드 동시 실시간 집계판
+// 1. 발표자(Host) 전용 4개 라운드 동시 실시간 집계판 + QR 모달
 // ==========================================
 function HostDashboard() {
   const [votes, setVotes] = useState<VoteRecord[]>([]);
   const [revealedMap, setRevealedMap] = useState<Record<number, boolean>>({});
   const [isResetting, setIsResetting] = useState(false);
   const [dbError, setDbError] = useState<string | null>(null);
+  const [showQrModal, setShowQrModal] = useState(false);
+  const [audienceUrl, setAudienceUrl] = useState("");
+  const [copied, setCopied] = useState(false);
+
+  // 현재 접속한 사이트의 기본 URL(청중 접속용 주소) 자동 감지
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      setAudienceUrl(window.location.origin);
+    }
+  }, []);
 
   const fetchVotes = useCallback(async () => {
     if (!supabaseUrl || !supabaseAnonKey) {
@@ -243,10 +253,23 @@ function HostDashboard() {
     }
   };
 
-  // 사람당 1표(고유 참여자 수) 계산: voter_id 중복 제거
+  const handleCopyUrl = () => {
+    if (!audienceUrl) return;
+    navigator.clipboard.writeText(audienceUrl);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  // 사람당 1표(고유 참여자 수) 계산
   const uniqueParticipants = new Set(
     votes.map((v) => v.voter_id || v.id)
   ).size;
+
+  const qrImageUrl = audienceUrl
+    ? `https://api.qrserver.com/v1/create-qr-code/?size=360x360&margin=12&data=${encodeURIComponent(
+        audienceUrl
+      )}`
+    : "";
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-6 flex flex-col items-center">
@@ -257,7 +280,7 @@ function HostDashboard() {
       )}
 
       {/* 발표자 상단 컨트롤 바 */}
-      <header className="w-full max-w-7xl bg-slate-900 border border-indigo-500/40 rounded-2xl px-6 py-4 mb-6 flex flex-col lg:flex-row items-center justify-between gap-4 shadow-xl">
+      <header className="w-full max-w-7xl bg-slate-900 border border-indigo-500/40 rounded-2xl px-6 py-4 mb-6 flex flex-col xl:flex-row items-center justify-between gap-4 shadow-xl">
         <div>
           <div className="flex items-center gap-2">
             <span className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
@@ -270,12 +293,22 @@ function HostDashboard() {
           </h1>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center justify-center gap-2.5">
+          {/* 총 참여 인원 배지 */}
           <div className="bg-slate-950 border border-slate-800 px-4 py-2 rounded-xl text-right">
             <p className="text-[11px] text-slate-400">총 참여 인원 (1인 1표)</p>
             <p className="text-base font-black text-indigo-400">{uniqueParticipants}명 참여함</p>
           </div>
 
+          {/* 청중 접속용 QR코드 모달 버튼 */}
+          <button
+            onClick={() => setShowQrModal(true)}
+            className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 border border-indigo-400/50 text-white text-xs md:text-sm font-black cursor-pointer transition-all shadow-md flex items-center gap-1.5"
+          >
+            <span>📱 청중 QR코드 띄우기</span>
+          </button>
+
+          {/* 전체 정답 공개 버튼 */}
           <button
             onClick={handleToggleAll}
             className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs md:text-sm font-black cursor-pointer transition-all shadow-md"
@@ -283,6 +316,7 @@ function HostDashboard() {
             {allRevealed ? "🙈 전체 정답 숨기기" : "👁️ 전체 정답 한번에 공개"}
           </button>
 
+          {/* 초기화 버튼 */}
           <button
             onClick={handleResetVotes}
             disabled={isResetting}
@@ -292,6 +326,75 @@ function HostDashboard() {
           </button>
         </div>
       </header>
+
+      {/* 청중 접속용 대형 QR코드 모달 창 */}
+      {showQrModal && (
+        <div
+          onClick={() => setShowQrModal(false)}
+          className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-slate-900 border-2 border-indigo-500/50 rounded-3xl p-6 md:p-8 shadow-2xl text-center relative"
+          >
+            <button
+              onClick={() => setShowQrModal(false)}
+              className="absolute top-4 right-4 w-9 h-9 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold flex items-center justify-center cursor-pointer"
+            >
+              ✕
+            </button>
+
+            <span className="inline-block px-3 py-1 rounded-full bg-indigo-500/20 text-indigo-300 text-xs font-extrabold mb-2">
+              서울대 회계정보와 경영의사결정 · 1조
+            </span>
+            <h2 className="text-2xl font-black text-white">
+              스마트폰 카메라로 스캔하세요! 📱
+            </h2>
+            <p className="text-xs md:text-sm text-slate-400 mt-1">
+              접속 후 4개 기업의 매수/패스를 선택하면 화면에 실시간 집계됩니다.
+            </p>
+
+            {/* 흰색 배경 QR코드 박스 (스캔 인식률 극대화) */}
+            <div className="my-6 bg-white p-4 rounded-2xl inline-block shadow-inner">
+              {qrImageUrl ? (
+                <img
+                  src={qrImageUrl}
+                  alt="청중 접속 QR 코드"
+                  className="w-60 h-60 md:w-64 md:h-64 object-contain"
+                />
+              ) : (
+                <div className="w-60 h-60 flex items-center justify-center text-slate-500 text-sm">
+                  QR 생성 중...
+                </div>
+              )}
+            </div>
+
+            {/* 실시간 접속 인원 표시 */}
+            <div className="mb-4">
+              <span className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-sm font-black">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+                현재 {uniqueParticipants}명 실시간 투표 참여 중
+              </span>
+            </div>
+
+            {/* 접속 주소 & 복사 버튼 */}
+            <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl p-2">
+              <input
+                type="text"
+                readOnly
+                value={audienceUrl}
+                className="w-full bg-transparent text-xs text-slate-300 px-2 outline-none font-mono"
+              />
+              <button
+                onClick={handleCopyUrl}
+                className="shrink-0 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer"
+              >
+                {copied ? "복사됨!" : "링크 복사"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 4개 라운드 동시 출력 2x2 그리드 */}
       <main className="w-full max-w-7xl grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -481,7 +584,6 @@ function AudienceGame() {
   const [isFinished, setIsFinished] = useState(false);
   const [voterId, setVoterId] = useState<string>("");
 
-  // 참여자별 고유 ID 발급 (브라우저 localStorage에 저장하여 1인 1표 식별)
   useEffect(() => {
     let storedId = localStorage.getItem("earnings_tinder_voter_id");
     if (!storedId) {
@@ -500,7 +602,6 @@ function AudienceGame() {
     if (isSubmitting) return;
     setIsSubmitting(true);
 
-    // 같은 사람(voter_id)이 같은 라운드에 재투표 시 중복 추가 대신 덮어쓰기(upsert)
     const { error } = await supabase.from("earnings_votes").upsert(
       {
         voter_id: voterId,
